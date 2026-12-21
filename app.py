@@ -1683,7 +1683,11 @@ with tab_rentabilidad:
                     st.error("No se pudo identificar la columna de OPERACIÓN (Columna C) en el archivo.")
     
     st.divider()
-    sub_ltsa, sub_pollos = st.tabs(["🚚 Rentabilidad LTSA", "🍗 Pollos y Panadería"])
+    res_mod_ltsa = {"facturacion": 0.0, "costo": 0.0, "retencion": 0.0, "utilidad": 0.0}
+    res_mod_pollos = {"facturacion": 0.0, "costo": 0.0, "retencion": 0.0, "utilidad": 0.0}
+    res_mod_parq = {"facturacion": 0.0, "costo": 0.0, "retencion": 0.0, "utilidad": 0.0}
+
+    sub_ltsa, sub_pollos, sub_parqueaderos = st.tabs(["🚚 Rentabilidad LTSA", "🍗 Pollos y Panadería", "🅿️ Parqueaderos"])
     
     with sub_ltsa:
         if corte_evaluado_str == "GLOBAL":
@@ -1693,6 +1697,7 @@ with tab_rentabilidad:
             
         if not df_rent_hist.empty:
             def procesar_rentabilidad_ltsa(df_cobro_raw, titulo_modulo, df_pagos_reales_rent, corte_a_evaluar, costo_label="Costo Nómina Real (Pagos SERGEM)"):
+                res_totales = {"facturacion": 0.0, "costo": 0.0, "retencion": 0.0, "utilidad": 0.0}
                 try:
                     col_periodo = obtener_nombre_columna(df_cobro_raw, ['PERIODO', 'CORTE'])
                     if corte_evaluado_str == "GLOBAL":
@@ -1702,7 +1707,11 @@ with tab_rentabilidad:
                     else:
                         df_cobro = df_cobro_raw.copy()
 
-                    if df_cobro.empty: return
+                    col_op_ltsa = obtener_nombre_columna(df_cobro, ['OPERACIÓN', 'OPERACION', 'LINEA'])
+                    if col_op_ltsa:
+                        df_cobro = df_cobro[~df_cobro[col_op_ltsa].astype(str).str.upper().str.contains('PARQUEADERO', na=False)]
+
+                    if df_cobro.empty: return res_totales
 
                     col_ced_cobro = obtener_nombre_columna(df_cobro, ['CÉDULA', 'CEDULA', 'CC', 'C.C.', 'IDENTIFICACION', 'IDENTIFICACIÓN'])
                     col_total_cobro = obtener_nombre_columna(df_cobro, ['TOTAL', 'VALOR TOTAL', 'TOTAL FACTURAR', 'NETO'])
@@ -1712,7 +1721,7 @@ with tab_rentabilidad:
                     
                     if not (col_ced_cobro and col_total_cobro):
                         st.error(f"No se encontraron columnas de Cédula o Total en la base de datos ({titulo_modulo}).")
-                        return
+                        return res_totales
 
                     df_cobro = df_cobro.dropna(subset=[col_ced_cobro])
                     df_cobro['_cedula_clean'] = df_cobro[col_ced_cobro].astype(str).str.replace(r'\.0$', '', regex=True).str.replace(r'\D', '', regex=True).str.strip()
@@ -1832,10 +1841,80 @@ with tab_rentabilidad:
                     r3.metric("Retención Asumida (1%)", f"${tot_rete:,.0f}")
                     r4.metric("UTILIDAD NETA", f"${tot_utilidad:,.0f}")
 
+                    st.markdown("#### 📊 Resumen Visual para Gerencia (LTSA)")
+                    g_col1, g_col2 = st.columns(2)
+
+                    with g_col1:
+                        df_resumen_graf = pd.DataFrame({
+                            "Concepto": ["Facturación Cliente", "Costo Nómina", "Retención (1%)", "Utilidad Neta"],
+                            "Valor": [tot_cobrado, tot_pagado, tot_rete, tot_utilidad]
+                        })
+                        fig_resumen = px.bar(
+                            df_resumen_graf,
+                            x="Concepto",
+                            y="Valor",
+                            color="Concepto",
+                            text_auto="$.3s",
+                            title="Estructura Financiera del Corte (LTSA)",
+                            color_discrete_map={
+                                "Facturación Cliente": "#1E293B",
+                                "Costo Nómina": "#64748B",
+                                "Retención (1%)": "#E3000F",
+                                "Utilidad Neta": "#15803D"
+                            }
+                        )
+                        fig_resumen.update_layout(showlegend=False, xaxis_title="", yaxis_title="Valor (COP)")
+                        fig_resumen.update_traces(textposition="outside")
+                        st.plotly_chart(fig_resumen, use_container_width=True)
+
+                    with g_col2:
+                        if not df_cruce.empty:
+                            df_veh_graf = df_cruce.groupby("CATEGORIA_VEHICULO", as_index=False).agg({
+                                "TOTAL_COBRADO_LTSA": "sum",
+                                "VALOR_PAGADO_NETO": "sum",
+                                "UTILIDAD_REAL_NETA": "sum"
+                            }).rename(columns={
+                                "TOTAL_COBRADO_LTSA": "Facturación",
+                                "VALOR_PAGADO_NETO": "Costo Nómina",
+                                "UTILIDAD_REAL_NETA": "Utilidad Neta"
+                            })
+                            df_veh_melt = df_veh_graf.melt(
+                                id_vars="CATEGORIA_VEHICULO",
+                                value_vars=["Facturación", "Costo Nómina", "Utilidad Neta"],
+                                var_name="Métrica",
+                                value_name="Valor"
+                            )
+                            fig_veh = px.bar(
+                                df_veh_melt,
+                                x="CATEGORIA_VEHICULO",
+                                y="Valor",
+                                color="Métrica",
+                                barmode="group",
+                                text_auto="$.3s",
+                                title="Facturación vs. Costo vs. Utilidad por Vehículo",
+                                color_discrete_map={
+                                    "Facturación": "#1E293B",
+                                    "Costo Nómina": "#94A3B8",
+                                    "Utilidad Neta": "#15803D"
+                                }
+                            )
+                            fig_veh.update_layout(xaxis_title="", yaxis_title="Valor (COP)", legend_title="")
+                            fig_veh.update_traces(textposition="outside")
+                            st.plotly_chart(fig_veh, use_container_width=True)
+
+                    res_totales = {
+                        "facturacion": tot_cobrado,
+                        "costo": tot_pagado,
+                        "retencion": tot_rete,
+                        "utilidad": tot_utilidad
+                    }
+                    return res_totales
+
                 except Exception as e:
                     st.error(f"Error calculando la rentabilidad: {e}")
+                    return res_totales
 
-            procesar_rentabilidad_ltsa(df_rent_hist, "LTSA", df_pagos_reales_ltsa, corte_evaluado_str)
+            res_mod_ltsa = procesar_rentabilidad_ltsa(df_rent_hist, "LTSA", df_pagos_reales_ltsa, corte_evaluado_str)
         else:
             st.info("No hay datos en la base de datos para mostrar. Sube el validador en el paso 1.")
             
@@ -1847,6 +1926,7 @@ with tab_rentabilidad:
             
         if not df_rent_pollos.empty:
             def procesar_rentabilidad_pollos_por_origen(df_cobro_pollos, df_pagos_reales_p, corte_a_evaluar):
+                res_totales_p = {"facturacion": 0.0, "costo": 0.0, "retencion": 0.0, "utilidad": 0.0}
                 col_periodo = obtener_nombre_columna(df_cobro_pollos, ['PERIODO', 'CORTE'])
                 if corte_a_evaluar == "GLOBAL":
                     df_cobro = df_cobro_pollos.copy()
@@ -1855,7 +1935,7 @@ with tab_rentabilidad:
                 else:
                     df_cobro = df_cobro_pollos.copy()
 
-                if df_cobro.empty: return
+                if df_cobro.empty: return res_totales_p
 
                 col_op = obtener_nombre_columna(df_cobro, ['OPERACIÓN', 'OPERACION', 'LINEA'])
                 col_origen = obtener_nombre_columna(df_cobro, ['ORIGEN', 'INDUSTRIA', 'CLIENTE'])
@@ -1863,7 +1943,7 @@ with tab_rentabilidad:
 
                 if not col_origen or not col_op or not col_total_cobro:
                     st.error("Faltan columnas clave (ORIGEN, OPERACIÓN, TOTAL) en la base de Pollos.")
-                    return
+                    return res_totales_p
 
                 df_cobro[col_total_cobro] = pd.to_numeric(df_cobro[col_total_cobro], errors='coerce').fillna(0)
                 
@@ -1948,10 +2028,22 @@ with tab_rentabilidad:
 
                 st.divider()
                 st.markdown("### 💰 Gran Total (Pollos, Panadería y Lechonas)")
+                tot_cob_p = float(df_cruce['TOTAL_COBRADO'].sum())
+                tot_pag_p = float(df_cruce['VALOR_PAGADO_NETO'].sum())
+                tot_uti_p = float(df_cruce['UTILIDAD_NETA'].sum())
+
                 r1, r2, r3 = st.columns(3)
-                r1.metric("Facturación Cliente", f"${df_cruce['TOTAL_COBRADO'].sum():,.0f}")
-                r2.metric("Costo Nómina Real (Distribuido)", f"${df_cruce['VALOR_PAGADO_NETO'].sum():,.0f}")
-                r3.metric("UTILIDAD NETA", f"${df_cruce['UTILIDAD_NETA'].sum():,.0f}")
+                r1.metric("Facturación Cliente", f"${tot_cob_p:,.0f}")
+                r2.metric("Costo Nómina Real (Distribuido)", f"${tot_pag_p:,.0f}")
+                r3.metric("UTILIDAD NETA", f"${tot_uti_p:,.0f}")
+
+                res_totales_p = {
+                    "facturacion": tot_cob_p,
+                    "costo": tot_pag_p,
+                    "retencion": 0.0,
+                    "utilidad": tot_uti_p
+                }
+                return res_totales_p
 
             if not df_rent_pollos_pago.empty:
                 if corte_evaluado_str != "GLOBAL":
@@ -1965,6 +2057,140 @@ with tab_rentabilidad:
             else:
                 df_pago_filtered_p = pd.DataFrame()
                 
-            procesar_rentabilidad_pollos_por_origen(df_rent_pollos, df_pago_filtered_p, corte_evaluado_str)
+            res_mod_pollos = procesar_rentabilidad_pollos_por_origen(df_rent_pollos, df_pago_filtered_p, corte_evaluado_str)
         else:
             st.info("No hay datos en la base de datos de Pollos para mostrar.")
+
+    with sub_parqueaderos:
+        if corte_evaluado_str == "GLOBAL":
+            st.markdown(f"#### 🅿️ 2. Control de Rubro Parqueaderos (HISTÓRICO GLOBAL ACUMULADO)")
+        else:
+            st.markdown(f"#### 🅿️ 2. Control de Rubro Parqueaderos (Corte: {corte_evaluado_str})")
+
+        if not df_rent_hist.empty:
+            df_parq = df_rent_hist.copy()
+            col_per_parq = obtener_nombre_columna(df_parq, ['PERIODO', 'CORTE'])
+            if corte_evaluado_str != "GLOBAL" and col_per_parq:
+                df_parq = df_parq[df_parq[col_per_parq].astype(str).str.strip().str.upper() == str(corte_evaluado_str).strip().upper()].copy()
+
+            col_op_parq = obtener_nombre_columna(df_parq, ['OPERACIÓN', 'OPERACION', 'LINEA'])
+            col_total_parq = obtener_nombre_columna(df_parq, ['TOTAL', 'VALOR TOTAL', 'TOTAL FACTURAR', 'NETO'])
+
+            if col_op_parq and col_total_parq:
+                df_parq = df_parq[df_parq[col_op_parq].astype(str).str.upper().str.contains('PARQUEADERO', na=False)].copy()
+                if not df_parq.empty:
+                    df_parq[col_total_parq] = pd.to_numeric(df_parq[col_total_parq], errors='coerce').fillna(0)
+                    tot_parq = float(df_parq[col_total_parq].sum())
+
+                    st.success(f"✅ Se encontraron **{len(df_parq)}** registro(s) del rubro Parqueaderos en este corte.")
+
+                    col_pv_parq = obtener_nombre_columna(df_parq, ['PUNTO DE VENTA', 'ALMACEN', 'CLIENTE'])
+                    col_ciu_parq = obtener_nombre_columna(df_parq, ['CIUDAD ORIGEN', 'CIUDAD DESTINO', 'CIUDAD'])
+                    col_conc_parq = obtener_nombre_columna(df_parq, ['CONCEPTO TARIFA', 'OBSERVACION OP', 'OBSERVACIÓN'])
+
+                    cols_mostrar_parq = [c for c in [col_per_parq, col_pv_parq, col_ciu_parq, col_op_parq, col_conc_parq, col_total_parq] if c]
+                    df_parq_show = df_parq[cols_mostrar_parq].copy()
+                    st.dataframe(df_parq_show.style.format({col_total_parq: "${:,.0f}"}), hide_index=True, use_container_width=True)
+
+                    if col_pv_parq and len(df_parq) > 0:
+                        df_parq_graf = df_parq.groupby(col_pv_parq, as_index=False)[col_total_parq].sum().sort_values(col_total_parq, ascending=True)
+                        fig_parq = px.bar(
+                            df_parq_graf,
+                            x=col_total_parq,
+                            y=col_pv_parq,
+                            orientation="h",
+                            text_auto="$.3s",
+                            title="Distribución de Parqueaderos por Punto de Venta",
+                            color_discrete_sequence=["#1E293B"]
+                        )
+                        fig_parq.update_layout(showlegend=False, xaxis_title="Total (COP)", yaxis_title="")
+                        st.plotly_chart(fig_parq, use_container_width=True)
+
+                    st.divider()
+                    st.markdown("### 💰 Gran Total (Parqueaderos)")
+                    p1, p2 = st.columns(2)
+                    p1.metric("Registros Parqueaderos", len(df_parq))
+                    p2.metric("Facturación Parqueaderos", f"${tot_parq:,.0f}")
+
+                    res_mod_parq = {
+                        "facturacion": tot_parq,
+                        "costo": 0.0,
+                        "retencion": 0.0,
+                        "utilidad": tot_parq
+                    }
+                else:
+                    st.info("No hay registros de Parqueaderos para el corte seleccionado.")
+            else:
+                st.info("No se encontraron columnas de OPERACIÓN o TOTAL para evaluar Parqueaderos.")
+        else:
+            st.info("No hay datos cargados para mostrar el rubro de Parqueaderos.")
+
+    # ==========================================================================
+    # TOTAL GENERAL CONSOLIDADO (LTSA + POLLOS/PANADERÍA + PARQUEADEROS)
+    # ==========================================================================
+    st.divider()
+    st.markdown(f"### 🌐 Total General Consolidado — Todos los Módulos ({corte_evaluado_str})")
+
+    tot_gen_fact = res_mod_ltsa["facturacion"] + res_mod_pollos["facturacion"] + res_mod_parq["facturacion"]
+    tot_gen_costo = res_mod_ltsa["costo"] + res_mod_pollos["costo"] + res_mod_parq["costo"]
+    tot_gen_ret = res_mod_ltsa["retencion"] + res_mod_pollos["retencion"] + res_mod_parq["retencion"]
+    tot_gen_util = res_mod_ltsa["utilidad"] + res_mod_pollos["utilidad"] + res_mod_parq["utilidad"]
+
+    cg1, cg2, cg3, cg4 = st.columns(4)
+    cg1.metric("Facturación Total General", f"${tot_gen_fact:,.0f}")
+    cg2.metric("Costo Nómina Total", f"${tot_gen_costo:,.0f}")
+    cg3.metric("Retención Asumida Total (1%)", f"${tot_gen_ret:,.0f}")
+    cg4.metric("UTILIDAD NETA GENERAL", f"${tot_gen_util:,.0f}")
+
+    df_consolidado_mod = pd.DataFrame([
+        {
+            "Módulo": "🚚 Rentabilidad LTSA",
+            "Facturación": res_mod_ltsa["facturacion"],
+            "Costo Nómina": res_mod_ltsa["costo"],
+            "Retención (1%)": res_mod_ltsa["retencion"],
+            "Utilidad Neta": res_mod_ltsa["utilidad"]
+        },
+        {
+            "Módulo": "🍗 Pollos, Panadería y Lechonas",
+            "Facturación": res_mod_pollos["facturacion"],
+            "Costo Nómina": res_mod_pollos["costo"],
+            "Retención (1%)": res_mod_pollos["retencion"],
+            "Utilidad Neta": res_mod_pollos["utilidad"]
+        },
+        {
+            "Módulo": "🅿️ Parqueaderos",
+            "Facturación": res_mod_parq["facturacion"],
+            "Costo Nómina": res_mod_parq["costo"],
+            "Retención (1%)": res_mod_parq["retencion"],
+            "Utilidad Neta": res_mod_parq["utilidad"]
+        }
+    ])
+    df_consolidado_mod["Margen"] = (df_consolidado_mod["Utilidad Neta"] / df_consolidado_mod["Facturación"].replace(0, 1)).fillna(0)
+
+    col_cons_tab, col_cons_graf = st.columns([3, 2])
+    with col_cons_tab:
+        st.dataframe(
+            df_consolidado_mod.style.format({
+                "Facturación": "${:,.0f}",
+                "Costo Nómina": "${:,.0f}",
+                "Retención (1%)": "${:,.0f}",
+                "Utilidad Neta": "${:,.0f}",
+                "Margen": "{:.1%}"
+            }),
+            hide_index=True,
+            use_container_width=True
+        )
+    with col_cons_graf:
+        if tot_gen_fact > 0:
+            fig_consolidado = px.bar(
+                df_consolidado_mod,
+                x="Módulo",
+                y="Facturación",
+                color="Módulo",
+                text_auto="$.3s",
+                title="Facturación Consolidada por Módulo",
+                color_discrete_sequence=["#1E293B", "#E3000F", "#15803D"]
+            )
+            fig_consolidado.update_layout(showlegend=False, xaxis_title="", yaxis_title="Valor (COP)")
+            fig_consolidado.update_traces(textposition="outside")
+            st.plotly_chart(fig_consolidado, use_container_width=True)
