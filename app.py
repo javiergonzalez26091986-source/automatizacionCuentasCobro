@@ -214,6 +214,8 @@ def preparar_df_para_sheets(df_raw, cols_esperadas, periodo=""):
                 alias = [col, 'PAGO', 'VALOR', 'VALOR PAGO', 'VALOR_PAGO']
             elif col == 'TIPO DE VEHICULO': 
                 alias = [col, 'VEHICULO', 'CATEGORIA']
+            elif col == 'ORIGEN':
+                alias = [col, 'PUNTO', 'INDUSTRIA', 'ORIGEN / PUNTO']
             elif col == 'PUNTO DE VENTA': 
                 alias = [col, 'ALMACEN', 'CLIENTE', 'PUNTO_VENTA']
             else:
@@ -280,7 +282,7 @@ def remover_tildes(texto):
     return re.sub(r'\s+', ' ', s).strip()
 
 def obtener_horas(row):
-    for col in ['HORAS', 'CANTIDAD DE HORAS', 'CANTIDAD HORAS', 'TOTAL HORAS', 'CANTIDAD', 'NUMERO DE HORAS']:
+    for col in ['HORAS', 'NÚMERO DE HORAS', 'NUMERO DE HORAS', 'CANTIDAD DE HORAS', 'CANTIDAD HORAS', 'TOTAL HORAS', 'CANTIDAD']:
         if col in row.index:
             try:
                 val_str = str(row[col]).replace(',', '.')
@@ -1638,6 +1640,7 @@ with tab_rentabilidad:
                     col_operacion = df_raw_global.columns[2]
                 
                 if col_operacion:
+                    df_raw_global = df_raw_global[df_raw_global[col_operacion].notna() & (df_raw_global[col_operacion].astype(str).str.strip() != "")].copy()
                     mask_pollos_val = df_raw_global[col_operacion].astype(str).str.upper().str.contains('POLLOS|PANADERIA|PANADERÍA|LECHONAS|INDUSTRIA', na=False, regex=True)
                     df_raw_pollos = df_raw_global[mask_pollos_val]
                     df_raw_ltsa = df_raw_global[~mask_pollos_val]
@@ -1649,8 +1652,8 @@ with tab_rentabilidad:
                     
                     param_replace = per_global_clean if reemplazar_datos else None
                     
-                    res_ltsa = subir_bulk_a_sheets(GAS_URL, "RENTABILIDAD_HISTORICA", bulk_ltsa, clear_first=False, replace_period=param_replace)
-                    res_pollos = subir_bulk_a_sheets(GAS_URL, "RENTABILIDAD_POLLOS_PANADERIA", bulk_pollos, clear_first=False, replace_period=param_replace)
+                    res_ltsa = subir_bulk_a_sheets(GAS_URL, "RENTABILIDAD_HISTORICA", bulk_ltsa, clear_first=False, replace_period=param_replace) if len(bulk_ltsa) > 0 else {"status": "success", "message": "Sin filas LTSA"}
+                    res_pollos = subir_bulk_a_sheets(GAS_URL, "RENTABILIDAD_POLLOS_PANADERIA", bulk_pollos, clear_first=False, replace_period=param_replace) if len(bulk_pollos) > 0 else {"status": "success", "message": "Sin filas Pollos"}
                     
                     msg_pago = ""
                     try:
@@ -1678,7 +1681,9 @@ with tab_rentabilidad:
                         st.cache_data.clear()
                         st.rerun()
                     else:
-                        st.error(f"Error al subir. LTSA: {res_ltsa.get('message')} | Pollos: {res_pollos.get('message')}")
+                        msg_ltsa = res_ltsa.get('message', 'OK' if res_ltsa.get('status') == 'success' else 'Error desconocido')
+                        msg_pollos = res_pollos.get('message', 'OK' if res_pollos.get('status') == 'success' else 'Error desconocido')
+                        st.error(f"Error al subir. LTSA: {msg_ltsa} | Pollos: {msg_pollos}")
                 else:
                     st.error("No se pudo identificar la columna de OPERACIÓN (Columna C) en el archivo.")
     
