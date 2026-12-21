@@ -2397,28 +2397,16 @@ with tab_rentabilidad:
             use_container_width=True
         )
 
-        st.markdown("#### 📈 Gráfica 1: Evolución Global de Facturación, Costo y Utilidad por Corte")
-        df_evol_melt = df_hist_general.melt(
-            id_vars="Periodo",
-            value_vars=["Facturación Total", "Costo Nómina", "Utilidad Neta"],
-            var_name="Métrica",
-            value_name="Valor"
-        )
+        st.markdown("#### 📈 Gráfica 1: Evolución Global de Facturación Total por Corte")
         fig_evol = px.bar(
-            df_evol_melt,
+            df_hist_general,
             x="Periodo",
-            y="Valor",
-            color="Métrica",
-            barmode="group",
+            y="Facturación Total",
             text_auto="$.3s",
-            title="Comportamiento Financiero Consolidado — Todos los Cortes (Incluye Personal Directo)",
-            color_discrete_map={
-                "Facturación Total": "#1E293B",
-                "Costo Nómina": "#94A3B8",
-                "Utilidad Neta": "#15803D"
-            }
+            title="Facturación Total Consolidada — Todos los Cortes (LTSA + Pollos/Panadería + Parqueaderos)",
+            color_discrete_sequence=["#1E293B"]
         )
-        fig_evol.update_layout(xaxis_title="", yaxis_title="Valor (COP)", legend_title="")
+        fig_evol.update_layout(showlegend=False, xaxis_title="", yaxis_title="Valor (COP)")
         fig_evol.update_traces(textposition="outside")
         st.plotly_chart(fig_evol, use_container_width=True)
 
