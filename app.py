@@ -233,7 +233,7 @@ def preparar_df_para_sheets(df_raw, cols_esperadas, periodo=""):
         elif col in ['CEDULA', 'IDENTIFICACIÓN', 'CÓDIGO INGRESO']:
             df_out[col] = df_out[col].astype(str).replace(r'\.0$', '', regex=True).replace(['nan', 'NaT', 'None'], '').str.strip()
         elif col in ['TOTAL', 'TOTAL FACTURAR', 'TARIFA', 'NETO', 'VALOR TOTAL', 'VALOR PAGO']:
-            df_out[col] = pd.to_numeric(df_out[col], errors='coerce').fillna(0)
+            df_out[col] = df_out[col].apply(limpiar_dinero)
             
     raw_list = df_out.values.tolist()
     cleaned_list = []
@@ -261,11 +261,13 @@ def limpiar_dinero(val):
         else: s = s.replace(',', '')
     elif ',' in s:
         parts = s.split(',')
-        if len(parts) == 2 and len(parts[1]) != 3: s = s.replace(',', '.')
-        else: s = s.replace(',', '')
+        if len(parts) == 2 and (len(parts[1]) != 3 or len(parts[0].lstrip('-')) > 3):
+            s = s.replace(',', '.')
+        else:
+            s = s.replace(',', '')
     elif '.' in s:
         parts = s.split('.')
-        if len(parts) > 2 or (len(parts) == 2 and len(parts[1]) == 3):
+        if len(parts) > 2 or (len(parts) == 2 and len(parts[1]) == 3 and len(parts[0].lstrip('-')) <= 3):
             s = s.replace('.', '')
             
     try: return float(s)
@@ -294,6 +296,14 @@ def obtener_horas(row):
                     return val
             except: pass
     return 1.0
+
+def es_fila_parqueadero(df):
+    mask = pd.Series(False, index=df.index)
+    for col_cand in ['OPERACIÓN', 'OPERACION', 'LINEA', 'ORIGEN', 'CONCEPTO TARIFA']:
+        col_found = obtener_nombre_columna(df, [col_cand])
+        if col_found:
+            mask = mask | df[col_found].astype(str).str.upper().str.contains('PARQUEADERO', na=False)
+    return mask
 
 def get_pdf_bytes(pdf_obj):
     out = pdf_obj.output()
@@ -355,7 +365,7 @@ def generar_excel_pab(df_banco, corte_seleccionado):
         ws.cell(row=fila_actual, column=1).value = map_tipo_doc(row['TIPO_IDENTIFICACION'])
         ws.cell(row=fila_actual, column=1).alignment = align_center
         
-        nit_val = str(row['NIT_BENEFICIARIO']).replace('.0', '').replace(r'\D', '')
+        nit_val = re.sub(r'\D', '', re.sub(r'\.0$', '', str(row['NIT_BENEFICIARIO']).strip()))
         try: nit_val = int(nit_val)
         except: pass
         ws.cell(row=fila_actual, column=2).value = nit_val
@@ -852,7 +862,7 @@ def calcular_valores_agrupados(grupo_df, df_fuera_completa, corte_seleccionado, 
         elif 'PASAPORTE' in t_doc or 'PP' in t_doc:
             tipo_doc_pab = 'PP'
             
-    ced_val = str(row_titular.get(col_ced_prestador, '')).replace('.0', '').replace(r'\D', '').strip()
+    ced_val = re.sub(r'\D', '', re.sub(r'\.0$', '', str(row_titular.get(col_ced_prestador, '')).strip()))
     if len(ced_val) == 9 and ced_val.startswith(('8', '9')):
         tipo_doc_pab = 'NIT'
     
@@ -1351,7 +1361,7 @@ with tab_generador:
                         pdf_ct_ceros_bytes = get_pdf_bytes(pdf_ct_ceros)
                         zip_eq_ceros_io = io.BytesIO()
                         with zipfile.ZipFile(zip_eq_ceros_io, "w", zipfile.ZIP_DEFLATED) as zipf:
-                            zipf.writestr("Docs_Equivalentes_Ceros.pdf", get_pdf_bytes(pdf_ct_ceros)); excel_io = io.BytesIO(); wb_eq_ceros.save(excel_io); excel_io.seek(0)
+                            zipf.writestr("Docs_Equivalentes_Ceros.pdf", get_pdf_bytes(pdf_eq_ceros)); excel_io = io.BytesIO(); wb_eq_ceros.save(excel_io); excel_io.seek(0)
                             zipf.writestr("Docs_Equivalentes_Ceros_Excel.xlsx", excel_io.read())
                         zip_eq_ceros_io.seek(0)
                         zip_eq_ceros_bytes = zip_eq_ceros_io.read()
@@ -1590,7 +1600,7 @@ with tab_rentabilidad:
                 df_panaderia_pagos = df_pago_ltsa_desc[df_pago_ltsa_desc[col_op_pago_p].astype(str).str.upper().str.contains('PANADERIA', na=False)]
                 
                 if not df_panaderia_pagos.empty:
-                    df_panaderia_pagos['_val_desc'] = pd.to_numeric(df_panaderia_pagos[col_val_pago_p], errors='coerce').fillna(0)
+                    df_panaderia_pagos['_val_desc'] = df_panaderia_pagos[col_val_pago_p].apply(limpiar_dinero)
                     
                     for _, pan_row in df_panaderia_pagos.iterrows():
                         val_descontar = pan_row['_val_desc']
@@ -1637,7 +1647,13 @@ with tab_rentabilidad:
                 
                 col_operacion = obtener_nombre_columna(df_raw_global, ['OPERACIÓN', 'OPERACION', 'TIPO OPERACION', 'LINEA', 'TIPO'])
                 if not col_operacion and len(df_raw_global.columns) >= 3:
-                    col_operacion = df_raw_global.columns[2]
+                    # Si en el Excel la columna C vino nombrada como ORIGEN (o distinto a OPERACIÓN), normalizamos A -> ORIGEN y C -> OPERACIÓN
+                    cols_norm = list(df_raw_global.columns)
+                    cols_norm[2] = 'OPERACIÓN'
+                    if cols_norm[0] != 'ORIGEN':
+                        cols_norm[0] = 'ORIGEN'
+                    df_raw_global.columns = cols_norm
+                    col_operacion = 'OPERACIÓN'
                 
                 if col_operacion:
                     df_raw_global = df_raw_global[df_raw_global[col_operacion].notna() & (df_raw_global[col_operacion].astype(str).str.strip() != "")].copy()
@@ -1675,7 +1691,8 @@ with tab_rentabilidad:
                             pass
                         
                     if res_ltsa.get('status') == 'success' and res_pollos.get('status') == 'success':
-                        st.success(f"✅ ¡Datos inyectados exitosamente! ({len(bulk_ltsa)} LTSA, {len(bulk_pollos)} Pollos{msg_pago}). Refrescando...")
+                        aviso_pago = "" if msg_pago else " (Nota: este Excel no traía pestaña PAGO POLLOS-PANADERIA; se usará costo estimado)"
+                        st.success(f"✅ ¡Datos inyectados exitosamente! ({len(bulk_ltsa)} LTSA, {len(bulk_pollos)} Pollos{msg_pago}){aviso_pago}. Refrescando...")
                         st.session_state['key_ltsa'] = st.session_state.get('key_ltsa', 0) + 1
                         cargar_datos.clear()
                         st.cache_data.clear()
@@ -1712,9 +1729,7 @@ with tab_rentabilidad:
                     else:
                         df_cobro = df_cobro_raw.copy()
 
-                    col_op_ltsa = obtener_nombre_columna(df_cobro, ['OPERACIÓN', 'OPERACION', 'LINEA'])
-                    if col_op_ltsa:
-                        df_cobro = df_cobro[~df_cobro[col_op_ltsa].astype(str).str.upper().str.contains('PARQUEADERO', na=False)]
+                    df_cobro = df_cobro[~es_fila_parqueadero(df_cobro)]
 
                     if df_cobro.empty: return res_totales
 
@@ -1732,7 +1747,7 @@ with tab_rentabilidad:
                     df_cobro['_cedula_clean'] = df_cobro[col_ced_cobro].astype(str).str.replace(r'\.0$', '', regex=True).str.replace(r'\D', '', regex=True).str.strip()
                     df_cobro = df_cobro[df_cobro['_cedula_clean'] != '']
                     
-                    df_cobro[col_total_cobro] = pd.to_numeric(df_cobro[col_total_cobro], errors='coerce').fillna(0)
+                    df_cobro[col_total_cobro] = df_cobro[col_total_cobro].apply(limpiar_dinero)
                     
                     agg_dict = { col_total_cobro: 'sum' }
                     if col_vehiculo: agg_dict[col_vehiculo] = 'first'
@@ -1950,18 +1965,20 @@ with tab_rentabilidad:
                     st.error("Faltan columnas clave (ORIGEN, OPERACIÓN, TOTAL) en la base de Pollos.")
                     return res_totales_p
 
-                df_cobro[col_total_cobro] = pd.to_numeric(df_cobro[col_total_cobro], errors='coerce').fillna(0)
+                df_cobro[col_total_cobro] = df_cobro[col_total_cobro].apply(limpiar_dinero)
                 
                 def get_clean_origen(row):
                     op_val = remover_tildes(row[col_op])
                     origen_val = remover_tildes(row[col_origen])
-                    if 'PANADERIA' in op_val: return 'PANADERIA ARTESANAL'
+                    if 'PANADERIA' in op_val or 'PANADERIA' in origen_val: return 'PANADERIA ARTESANAL'
                     return origen_val
 
                 def get_clean_operacion(row):
                     op_val = remover_tildes(row[col_op])
-                    if 'PANADERIA' in op_val: return 'PANADERIA ARTESANAL'
-                    if 'LECHONAS' in op_val: return 'LECHONAS'
+                    origen_val = remover_tildes(row[col_origen])
+                    ref = op_val if op_val else origen_val
+                    if 'PANADERIA' in ref: return 'PANADERIA ARTESANAL'
+                    if 'LECHONAS' in ref: return 'LECHONAS'
                     return 'INDUSTRIA POLLOS'
 
                 df_cobro['CLEAN_ORIGEN'] = df_cobro.apply(get_clean_origen, axis=1)
@@ -1985,7 +2002,7 @@ with tab_rentabilidad:
                     col_val_pago = obtener_nombre_columna(df_pagos_reales_p, ['VALOR PAGO', 'PAGO', 'VALOR'])
                     
                     if col_op_pago and col_val_pago:
-                        df_pagos_reales_p[col_val_pago] = pd.to_numeric(df_pagos_reales_p[col_val_pago], errors='coerce').fillna(0)
+                        df_pagos_reales_p[col_val_pago] = df_pagos_reales_p[col_val_pago].apply(limpiar_dinero)
                         df_pagos_reales_p['LINK_KEY'] = df_pagos_reales_p[col_op_pago].apply(remover_tildes)
                         
                         pago_agrupado = df_pagos_reales_p.groupby('LINK_KEY')[col_val_pago].sum().reset_index()
@@ -2081,10 +2098,10 @@ with tab_rentabilidad:
             col_op_parq = obtener_nombre_columna(df_parq, ['OPERACIÓN', 'OPERACION', 'LINEA'])
             col_total_parq = obtener_nombre_columna(df_parq, ['TOTAL', 'VALOR TOTAL', 'TOTAL FACTURAR', 'NETO'])
 
-            if col_op_parq and col_total_parq:
-                df_parq = df_parq[df_parq[col_op_parq].astype(str).str.upper().str.contains('PARQUEADERO', na=False)].copy()
+            if col_total_parq:
+                df_parq = df_parq[es_fila_parqueadero(df_parq)].copy()
                 if not df_parq.empty:
-                    df_parq[col_total_parq] = pd.to_numeric(df_parq[col_total_parq], errors='coerce').fillna(0)
+                    df_parq[col_total_parq] = df_parq[col_total_parq].apply(limpiar_dinero)
                     tot_parq = float(df_parq[col_total_parq].sum())
 
                     st.success(f"✅ Se encontraron **{len(df_parq)}** registro(s) del rubro Parqueaderos en este corte.")
@@ -2182,15 +2199,12 @@ with tab_rentabilidad:
 
                 if col_per_h and col_tot_h:
                     df_h_per = df_rent_hist[df_rent_hist[col_per_h].astype(str).str.strip().str.upper() == per_upper].copy()
-                    df_h_per[col_tot_h] = pd.to_numeric(df_h_per[col_tot_h], errors='coerce').fillna(0)
+                    df_h_per[col_tot_h] = df_h_per[col_tot_h].apply(limpiar_dinero)
 
-                    # Separar Parqueaderos
-                    if col_op_h:
-                        mask_parq_h = df_h_per[col_op_h].astype(str).str.upper().str.contains('PARQUEADERO', na=False)
-                        fact_parq_per = float(df_h_per[mask_parq_h][col_tot_h].sum())
-                        df_h_ltsa = df_h_per[~mask_parq_h].copy()
-                    else:
-                        df_h_ltsa = df_h_per.copy()
+                    # Separar Parqueaderos (detecta en OPERACIÓN, ORIGEN o CONCEPTO TARIFA)
+                    mask_parq_h = es_fila_parqueadero(df_h_per)
+                    fact_parq_per = float(df_h_per[mask_parq_h][col_tot_h].sum())
+                    df_h_ltsa = df_h_per[~mask_parq_h].copy()
 
                     # LTSA válido (con cédula numérica para excluir filas de totales vacías)
                     if col_ced_h and not df_h_ltsa.empty:
@@ -2235,7 +2249,7 @@ with tab_rentabilidad:
                                             (df_rent_pollos_pago[c_op_pp].astype(str).str.upper().str.contains('PANADERIA', na=False))
                                         ].copy()
                                         if not df_pan_p.empty:
-                                            df_pan_p['_vd'] = pd.to_numeric(df_pan_p[c_val_pp], errors='coerce').fillna(0)
+                                            df_pan_p['_vd'] = df_pan_p[c_val_pp].apply(limpiar_dinero)
                                             for _, pr in df_pan_p.iterrows():
                                                 vd = pr['_vd']
                                                 if vd <= 0: continue
@@ -2273,7 +2287,7 @@ with tab_rentabilidad:
                 if col_per_po and col_op_po and col_or_po and col_tot_po:
                     df_po = df_rent_pollos[df_rent_pollos[col_per_po].astype(str).str.strip().str.upper() == per_upper].copy()
                     if not df_po.empty:
-                        df_po[col_tot_po] = pd.to_numeric(df_po[col_tot_po], errors='coerce').fillna(0)
+                        df_po[col_tot_po] = df_po[col_tot_po].apply(limpiar_dinero)
                         df_po['_co'] = df_po.apply(lambda r: 'PANADERIA ARTESANAL' if 'PANADERIA' in remover_tildes(r[col_op_po]) else remover_tildes(r[col_or_po]), axis=1)
                         df_po['_cop'] = df_po.apply(lambda r: 'PANADERIA ARTESANAL' if 'PANADERIA' in remover_tildes(r[col_op_po]) else ('LECHONAS' if 'LECHONAS' in remover_tildes(r[col_op_po]) else 'INDUSTRIA POLLOS'), axis=1)
                         df_po['_lk'] = df_po.apply(lambda r: 'LECHONAS' if 'LECHONAS' in r['_cop'] else ('PANADERIA' if 'PANADERIA' in r['_cop'] else r['_co']), axis=1)
@@ -2288,7 +2302,7 @@ with tab_rentabilidad:
                             if c_pp2 and c_op2 and c_val2:
                                 df_pp_per = df_rent_pollos_pago[df_rent_pollos_pago[c_pp2].astype(str).str.strip().str.upper() == per_upper].copy()
                                 if not df_pp_per.empty:
-                                    df_pp_per[c_val2] = pd.to_numeric(df_pp_per[c_val2], errors='coerce').fillna(0)
+                                    df_pp_per[c_val2] = df_pp_per[c_val2].apply(limpiar_dinero)
                                     df_pp_per['_lk'] = df_pp_per[c_op2].apply(remover_tildes)
                                     pag_k = df_pp_per.groupby('_lk')[c_val2].sum().reset_index().rename(columns={c_val2: '_pk'})
                                     df_po = pd.merge(df_po, pag_k, on='_lk', how='left')
