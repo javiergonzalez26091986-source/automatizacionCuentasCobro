@@ -2126,52 +2126,218 @@ with tab_rentabilidad:
             st.info("No hay datos cargados para mostrar el rubro de Parqueaderos.")
 
     # ==========================================================================
-    # TOTAL GENERAL CONSOLIDADO (LTSA + POLLOS/PANADERÍA + PARQUEADEROS)
+    # TOTAL GENERAL CONSOLIDADO — TODOS LOS CORTES / MESES (INDEPENDIENTE DE FILTROS)
     # ==========================================================================
     st.divider()
-    st.markdown(f"### 🌐 Total General Consolidado — Todos los Módulos ({corte_evaluado_str})")
+    st.markdown("### 🌐 Total General Consolidado — Comportamiento Histórico (Todos los Cortes, Sin Filtros)")
+    st.caption("Este resumen consolida todos los periodos cargados en Google Sheets (LTSA + Pollos/Panadería + Parqueaderos) y no se ve afectado por el selector de corte ni por los filtros de auditoría.")
 
-    tot_gen_fact = res_mod_ltsa["facturacion"] + res_mod_pollos["facturacion"] + res_mod_parq["facturacion"]
-    tot_gen_costo = res_mod_ltsa["costo"] + res_mod_pollos["costo"] + res_mod_parq["costo"]
-    tot_gen_ret = res_mod_ltsa["retencion"] + res_mod_pollos["retencion"] + res_mod_parq["retencion"]
-    tot_gen_util = res_mod_ltsa["utilidad"] + res_mod_pollos["utilidad"] + res_mod_parq["utilidad"]
-
-    cg1, cg2, cg3, cg4 = st.columns(4)
-    cg1.metric("Facturación Total General", f"${tot_gen_fact:,.0f}")
-    cg2.metric("Costo Nómina Total", f"${tot_gen_costo:,.0f}")
-    cg3.metric("Retención Asumida Total (1%)", f"${tot_gen_ret:,.0f}")
-    cg4.metric("UTILIDAD NETA GENERAL", f"${tot_gen_util:,.0f}")
-
-    df_consolidado_mod = pd.DataFrame([
-        {
-            "Módulo": "🚚 Rentabilidad LTSA",
-            "Facturación": res_mod_ltsa["facturacion"],
-            "Costo Nómina": res_mod_ltsa["costo"],
-            "Retención (1%)": res_mod_ltsa["retencion"],
-            "Utilidad Neta": res_mod_ltsa["utilidad"]
-        },
-        {
-            "Módulo": "🍗 Pollos, Panadería y Lechonas",
-            "Facturación": res_mod_pollos["facturacion"],
-            "Costo Nómina": res_mod_pollos["costo"],
-            "Retención (1%)": res_mod_pollos["retencion"],
-            "Utilidad Neta": res_mod_pollos["utilidad"]
-        },
-        {
-            "Módulo": "🅿️ Parqueaderos",
-            "Facturación": res_mod_parq["facturacion"],
-            "Costo Nómina": res_mod_parq["costo"],
-            "Retención (1%)": res_mod_parq["retencion"],
-            "Utilidad Neta": res_mod_parq["utilidad"]
+    def _clave_orden_periodo(periodo_str):
+        meses_map = {
+            "ENERO": 1, "FEBRERO": 2, "MARZO": 3, "ABRIL": 4,
+            "MAYO": 5, "JUNIO": 6, "JULIO": 7, "AGOSTO": 8,
+            "SEPTIEMBRE": 9, "OCTUBRE": 10, "NOVIEMBRE": 11, "DICIEMBRE": 12
         }
-    ])
-    df_consolidado_mod["Margen"] = (df_consolidado_mod["Utilidad Neta"] / df_consolidado_mod["Facturación"].replace(0, 1)).fillna(0)
+        p = str(periodo_str).upper().strip()
+        mes_num = 99
+        for nom, num in meses_map.items():
+            if nom in p:
+                mes_num = num
+                break
+        quincena = 2 if any(k in p for k in ["16 AL", "16-", "16 A "]) else 1
+        return (mes_num, quincena, p)
 
-    col_cons_tab, col_cons_graf = st.columns([3, 2])
-    with col_cons_tab:
+    periodos_ordenados = sorted(todos_periodos_rent, key=_clave_orden_periodo)
+
+    if periodos_ordenados:
+        filas_consolidadas = []
+
+        # Preparar columnas de pagos completos una sola vez (todos los cortes)
+        col_tot_p_all = obtener_nombre_columna(df_pagos_completo, ['TOTAL A PAGAR', 'TOTAL_A_PAGAR', 'NETO'])
+        col_ced_p_all = obtener_nombre_columna(df_pagos_completo, ['CÉDULA', 'CEDULA', 'C.C.', 'CC'])
+        col_nom_p_all = obtener_nombre_columna(df_pagos_completo, ['CONDUCTOR', 'NOMBRES', 'NOMBRE'])
+        col_tdoc_p_all = obtener_nombre_columna(df_pagos_completo, ['TIPO DE DOCUMENTO', 'TIPO DOCUMENTO'])
+        col_qcop_p_all = obtener_nombre_columna(df_pagos_completo, ['A NOMBRE DE QUIEN HACE CUENTA DE COBRO', 'NOMBRE PRESTADOR', 'CLIENTE'])
+
+        for per in periodos_ordenados:
+            per_upper = str(per).strip().upper()
+            fact_ltsa_per = 0.0
+            costo_ltsa_per = 0.0
+            ret_ltsa_per = 0.0
+            fact_parq_per = 0.0
+            fact_pollos_per = 0.0
+            costo_pollos_per = 0.0
+
+            # --- 1. LTSA y PARQUEADEROS del periodo ---
+            if not df_rent_hist.empty:
+                col_per_h = obtener_nombre_columna(df_rent_hist, ['PERIODO', 'CORTE'])
+                col_op_h = obtener_nombre_columna(df_rent_hist, ['OPERACIÓN', 'OPERACION', 'LINEA'])
+                col_tot_h = obtener_nombre_columna(df_rent_hist, ['TOTAL', 'VALOR TOTAL', 'TOTAL FACTURAR', 'NETO'])
+                col_ced_h = obtener_nombre_columna(df_rent_hist, ['CÉDULA', 'CEDULA', 'CC', 'C.C.', 'IDENTIFICACION', 'IDENTIFICACIÓN'])
+
+                if col_per_h and col_tot_h:
+                    df_h_per = df_rent_hist[df_rent_hist[col_per_h].astype(str).str.strip().str.upper() == per_upper].copy()
+                    df_h_per[col_tot_h] = pd.to_numeric(df_h_per[col_tot_h], errors='coerce').fillna(0)
+
+                    # Separar Parqueaderos
+                    if col_op_h:
+                        mask_parq_h = df_h_per[col_op_h].astype(str).str.upper().str.contains('PARQUEADERO', na=False)
+                        fact_parq_per = float(df_h_per[mask_parq_h][col_tot_h].sum())
+                        df_h_ltsa = df_h_per[~mask_parq_h].copy()
+                    else:
+                        df_h_ltsa = df_h_per.copy()
+
+                    # LTSA válido (con cédula numérica para excluir filas de totales vacías)
+                    if col_ced_h and not df_h_ltsa.empty:
+                        df_h_ltsa = df_h_ltsa.dropna(subset=[col_ced_h])
+                        df_h_ltsa['_ced_c'] = df_h_ltsa[col_ced_h].astype(str).str.replace(r'\.0$', '', regex=True).str.replace(r'\D', '', regex=True).str.strip()
+                        df_h_ltsa = df_h_ltsa[df_h_ltsa['_ced_c'] != '']
+                        fact_ltsa_per = float(df_h_ltsa[col_tot_h].sum())
+
+                        # Cruzar costos reales de nómina para ese periodo
+                        if col_tot_p_all and col_ced_p_all and not df_h_ltsa.empty:
+                            df_p_per = df_pagos_completo[df_pagos_completo['CORTE'] == per_upper].copy()
+                            if not df_p_per.empty:
+                                df_p_per['_v'] = df_p_per[col_tot_p_all].apply(limpiar_dinero)
+                                df_p_per['_ced_c'] = df_p_per[col_ced_p_all].astype(str).str.replace(r'\.0$', '', regex=True).str.replace(r'\D', '', regex=True).str.strip()
+
+                                def _is_nit_all(r):
+                                    cobra = remover_tildes(r.get(col_qcop_p_all, '')) if col_qcop_p_all else ''
+                                    if 'INVERSIONES SOLUCIONES' in cobra: return True
+                                    t_d = str(r.get(col_tdoc_p_all, '')).upper().strip() if col_tdoc_p_all else ''
+                                    if 'NIT' in t_d: return True
+                                    c_s = str(r['_ced_c'])
+                                    return len(c_s) == 9 and c_s.startswith(('8', '9'))
+
+                                df_p_per['_is_nit'] = df_p_per.apply(_is_nit_all, axis=1)
+                                df_p_agg = df_p_per.groupby('_ced_c').agg(
+                                    NOMBRE=(col_nom_p_all if col_nom_p_all else col_prestador, 'first'),
+                                    PAGO=('_v', 'sum'),
+                                    IS_NIT=('_is_nit', 'first')
+                                ).reset_index()
+                                df_p_agg = df_p_agg[df_p_agg['_ced_c'] != '']
+
+                                # Descontar pagos de Panadería si existen para ese periodo
+                                if not df_rent_pollos_pago.empty:
+                                    c_pp = obtener_nombre_columna(df_rent_pollos_pago, ['PERIODO', 'CORTE'])
+                                    c_op_pp = obtener_nombre_columna(df_rent_pollos_pago, ['OPERACIÓN', 'OPERACION'])
+                                    c_ced_pp = obtener_nombre_columna(df_rent_pollos_pago, ['CÉDULA', 'CEDULA', 'CC', 'IDENTIFICACION'])
+                                    c_emp_pp = obtener_nombre_columna(df_rent_pollos_pago, ['EMPLEADO', 'NOMBRE', 'CONDUCTOR'])
+                                    c_val_pp = obtener_nombre_columna(df_rent_pollos_pago, ['VALOR PAGO', 'PAGO', 'VALOR'])
+                                    if c_pp and c_op_pp and c_val_pp:
+                                        df_pan_p = df_rent_pollos_pago[
+                                            (df_rent_pollos_pago[c_pp].astype(str).str.strip().str.upper() == per_upper) &
+                                            (df_rent_pollos_pago[c_op_pp].astype(str).str.upper().str.contains('PANADERIA', na=False))
+                                        ].copy()
+                                        if not df_pan_p.empty:
+                                            df_pan_p['_vd'] = pd.to_numeric(df_pan_p[c_val_pp], errors='coerce').fillna(0)
+                                            for _, pr in df_pan_p.iterrows():
+                                                vd = pr['_vd']
+                                                if vd <= 0: continue
+                                                cp = str(pr.get(c_ced_pp, '')).replace('.0', '').strip()
+                                                np_str = remover_tildes(pr.get(c_emp_pp, '')).strip()
+                                                matched = False
+                                                if cp:
+                                                    mc = df_p_agg['_ced_c'] == cp
+                                                    if mc.any():
+                                                        df_p_agg.loc[mc, 'PAGO'] -= vd
+                                                        matched = True
+                                                if not matched and len(np_str) > 5:
+                                                    for idx_a, ar in df_p_agg.iterrows():
+                                                        nl = remover_tildes(ar['NOMBRE']).strip()
+                                                        if np_str in nl or nl in np_str:
+                                                            df_p_agg.at[idx_a, 'PAGO'] -= vd
+                                                            break
+
+                                ceds_ltsa = df_h_ltsa[['_ced_c']].drop_duplicates()
+                                cruce_p = pd.merge(ceds_ltsa, df_p_agg, on='_ced_c', how='left')
+                                cruce_p['PAGO'] = cruce_p['PAGO'].fillna(0)
+                                costo_ltsa_per = float(cruce_p['PAGO'].sum())
+                                ret_ltsa_per = float(cruce_p.apply(
+                                    lambda r: 0.0 if r.get('IS_NIT') == True else (round((r['PAGO'] / 0.99) * 0.01) if r['PAGO'] > 0 else 0.0),
+                                    axis=1
+                                ).sum())
+
+            # --- 2. POLLOS / PANADERÍA / LECHONAS del periodo ---
+            if not df_rent_pollos.empty:
+                col_per_po = obtener_nombre_columna(df_rent_pollos, ['PERIODO', 'CORTE'])
+                col_op_po = obtener_nombre_columna(df_rent_pollos, ['OPERACIÓN', 'OPERACION', 'LINEA'])
+                col_or_po = obtener_nombre_columna(df_rent_pollos, ['ORIGEN', 'INDUSTRIA', 'CLIENTE'])
+                col_tot_po = obtener_nombre_columna(df_rent_pollos, ['TOTAL', 'VALOR TOTAL', 'TOTAL FACTURAR'])
+
+                if col_per_po and col_op_po and col_or_po and col_tot_po:
+                    df_po = df_rent_pollos[df_rent_pollos[col_per_po].astype(str).str.strip().str.upper() == per_upper].copy()
+                    if not df_po.empty:
+                        df_po[col_tot_po] = pd.to_numeric(df_po[col_tot_po], errors='coerce').fillna(0)
+                        df_po['_co'] = df_po.apply(lambda r: 'PANADERIA ARTESANAL' if 'PANADERIA' in remover_tildes(r[col_op_po]) else remover_tildes(r[col_or_po]), axis=1)
+                        df_po['_cop'] = df_po.apply(lambda r: 'PANADERIA ARTESANAL' if 'PANADERIA' in remover_tildes(r[col_op_po]) else ('LECHONAS' if 'LECHONAS' in remover_tildes(r[col_op_po]) else 'INDUSTRIA POLLOS'), axis=1)
+                        df_po['_lk'] = df_po.apply(lambda r: 'LECHONAS' if 'LECHONAS' in r['_cop'] else ('PANADERIA' if 'PANADERIA' in r['_cop'] else r['_co']), axis=1)
+
+                        agg_k = df_po.groupby('_lk')[col_tot_po].sum().reset_index().rename(columns={col_tot_po: '_tk'})
+                        df_po = pd.merge(df_po, agg_k, on='_lk', how='left')
+
+                        if not df_rent_pollos_pago.empty:
+                            c_pp2 = obtener_nombre_columna(df_rent_pollos_pago, ['PERIODO', 'CORTE'])
+                            c_op2 = obtener_nombre_columna(df_rent_pollos_pago, ['OPERACIÓN', 'OPERACION', 'LINEA', 'CLIENTE'])
+                            c_val2 = obtener_nombre_columna(df_rent_pollos_pago, ['VALOR PAGO', 'PAGO', 'VALOR'])
+                            if c_pp2 and c_op2 and c_val2:
+                                df_pp_per = df_rent_pollos_pago[df_rent_pollos_pago[c_pp2].astype(str).str.strip().str.upper() == per_upper].copy()
+                                if not df_pp_per.empty:
+                                    df_pp_per[c_val2] = pd.to_numeric(df_pp_per[c_val2], errors='coerce').fillna(0)
+                                    df_pp_per['_lk'] = df_pp_per[c_op2].apply(remover_tildes)
+                                    pag_k = df_pp_per.groupby('_lk')[c_val2].sum().reset_index().rename(columns={c_val2: '_pk'})
+                                    df_po = pd.merge(df_po, pag_k, on='_lk', how='left')
+                                else:
+                                    df_po['_pk'] = 0.0
+                            else:
+                                df_po['_pk'] = 0.0
+                        else:
+                            df_po['_pk'] = 0.0
+
+                        df_po['_costo'] = df_po.apply(
+                            lambda r: (r[col_tot_po] / r['_tk']) * r['_pk'] if pd.notna(r.get('_pk')) and r['_pk'] > 0 and pd.notna(r.get('_tk')) and r['_tk'] > 0 else r[col_tot_po] * 0.698,
+                            axis=1
+                        )
+                        fact_pollos_per = float(df_po[col_tot_po].sum())
+                        costo_pollos_per = float(df_po['_costo'].sum())
+
+            fact_total_per = fact_ltsa_per + fact_pollos_per + fact_parq_per
+            costo_total_per = costo_ltsa_per + costo_pollos_per
+            util_total_per = fact_total_per - costo_total_per - ret_ltsa_per
+            margen_per = util_total_per / fact_total_per if fact_total_per > 0 else 0.0
+
+            filas_consolidadas.append({
+                "Periodo": per_upper,
+                "LTSA": fact_ltsa_per,
+                "Pollos/Panadería": fact_pollos_per,
+                "Parqueaderos": fact_parq_per,
+                "Facturación Total": fact_total_per,
+                "Costo Nómina": costo_total_per,
+                "Retención (1%)": ret_ltsa_per,
+                "Utilidad Neta": util_total_per,
+                "Margen": margen_per
+            })
+
+        df_hist_general = pd.DataFrame(filas_consolidadas)
+
+        tot_gen_fact = float(df_hist_general["Facturación Total"].sum())
+        tot_gen_costo = float(df_hist_general["Costo Nómina"].sum())
+        tot_gen_ret = float(df_hist_general["Retención (1%)"].sum())
+        tot_gen_util = float(df_hist_general["Utilidad Neta"].sum())
+
+        cg1, cg2, cg3, cg4 = st.columns(4)
+        cg1.metric("Facturación Acumulada (Todos los Cortes)", f"${tot_gen_fact:,.0f}")
+        cg2.metric("Costo Nómina Acumulado", f"${tot_gen_costo:,.0f}")
+        cg3.metric("Retención Asumida Total (1%)", f"${tot_gen_ret:,.0f}")
+        cg4.metric("UTILIDAD NETA ACUMULADA", f"${tot_gen_util:,.0f}")
+
+        st.markdown("#### 📋 Comportamiento Mensual / Por Corte (Todos los Módulos)")
         st.dataframe(
-            df_consolidado_mod.style.format({
-                "Facturación": "${:,.0f}",
+            df_hist_general.style.format({
+                "LTSA": "${:,.0f}",
+                "Pollos/Panadería": "${:,.0f}",
+                "Parqueaderos": "${:,.0f}",
+                "Facturación Total": "${:,.0f}",
                 "Costo Nómina": "${:,.0f}",
                 "Retención (1%)": "${:,.0f}",
                 "Utilidad Neta": "${:,.0f}",
@@ -2180,17 +2346,30 @@ with tab_rentabilidad:
             hide_index=True,
             use_container_width=True
         )
-    with col_cons_graf:
-        if tot_gen_fact > 0:
-            fig_consolidado = px.bar(
-                df_consolidado_mod,
-                x="Módulo",
-                y="Facturación",
-                color="Módulo",
-                text_auto="$.3s",
-                title="Facturación Consolidada por Módulo",
-                color_discrete_sequence=["#1E293B", "#E3000F", "#15803D"]
-            )
-            fig_consolidado.update_layout(showlegend=False, xaxis_title="", yaxis_title="Valor (COP)")
-            fig_consolidado.update_traces(textposition="outside")
-            st.plotly_chart(fig_consolidado, use_container_width=True)
+
+        st.markdown("#### 📈 Evolución de Facturación, Costo y Utilidad por Corte")
+        df_evol_melt = df_hist_general.melt(
+            id_vars="Periodo",
+            value_vars=["Facturación Total", "Costo Nómina", "Utilidad Neta"],
+            var_name="Métrica",
+            value_name="Valor"
+        )
+        fig_evol = px.bar(
+            df_evol_melt,
+            x="Periodo",
+            y="Valor",
+            color="Métrica",
+            barmode="group",
+            text_auto="$.3s",
+            title="Comportamiento Financiero Consolidado — Todos los Cortes",
+            color_discrete_map={
+                "Facturación Total": "#1E293B",
+                "Costo Nómina": "#94A3B8",
+                "Utilidad Neta": "#15803D"
+            }
+        )
+        fig_evol.update_layout(xaxis_title="", yaxis_title="Valor (COP)", legend_title="")
+        fig_evol.update_traces(textposition="outside")
+        st.plotly_chart(fig_evol, use_container_width=True)
+    else:
+        st.info("No hay periodos registrados en Google Sheets para construir el consolidado histórico.")
