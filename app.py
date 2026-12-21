@@ -2173,6 +2173,7 @@ with tab_rentabilidad:
 
     if periodos_ordenados:
         filas_consolidadas = []
+        filas_terceros = []
 
         # Preparar columnas de pagos completos una sola vez (todos los cortes)
         col_tot_p_all = obtener_nombre_columna(df_pagos_completo, ['TOTAL A PAGAR', 'TOTAL_A_PAGAR', 'NETO'])
@@ -2189,6 +2190,12 @@ with tab_rentabilidad:
             fact_parq_per = 0.0
             fact_pollos_per = 0.0
             costo_pollos_per = 0.0
+
+            # Variables exclusivas para Utilidad Real de Terceros Pagados (Pago > 0)
+            cant_terceros_per = 0
+            fact_terceros_per = 0.0
+            costo_terceros_per = 0.0
+            ret_terceros_per = 0.0
 
             # --- 1. LTSA y PARQUEADEROS del periodo ---
             if not df_rent_hist.empty:
@@ -2211,10 +2218,12 @@ with tab_rentabilidad:
                         df_h_ltsa = df_h_ltsa.dropna(subset=[col_ced_h])
                         df_h_ltsa['_ced_c'] = df_h_ltsa[col_ced_h].astype(str).str.replace(r'\.0$', '', regex=True).str.replace(r'\D', '', regex=True).str.strip()
                         df_h_ltsa = df_h_ltsa[df_h_ltsa['_ced_c'] != '']
-                        fact_ltsa_per = float(df_h_ltsa[col_tot_h].sum())
+
+                        cobro_ltsa_per = df_h_ltsa.groupby('_ced_c', as_index=False)[col_tot_h].sum().rename(columns={col_tot_h: 'COBRADO'})
+                        fact_ltsa_per = float(cobro_ltsa_per['COBRADO'].sum())
 
                         # Cruzar costos reales de nómina para ese periodo
-                        if col_tot_p_all and col_ced_p_all and not df_h_ltsa.empty:
+                        if col_tot_p_all and col_ced_p_all and not cobro_ltsa_per.empty:
                             df_p_per = df_pagos_completo[df_pagos_completo['CORTE'] == per_upper].copy()
                             if not df_p_per.empty:
                                 df_p_per['_v'] = df_p_per[col_tot_p_all].apply(limpiar_dinero)
@@ -2268,14 +2277,22 @@ with tab_rentabilidad:
                                                             df_p_agg.at[idx_a, 'PAGO'] -= vd
                                                             break
 
-                                ceds_ltsa = df_h_ltsa[['_ced_c']].drop_duplicates()
-                                cruce_p = pd.merge(ceds_ltsa, df_p_agg, on='_ced_c', how='left')
+                                cruce_p = pd.merge(cobro_ltsa_per, df_p_agg, on='_ced_c', how='left')
                                 cruce_p['PAGO'] = cruce_p['PAGO'].fillna(0)
-                                costo_ltsa_per = float(cruce_p['PAGO'].sum())
-                                ret_ltsa_per = float(cruce_p.apply(
+                                cruce_p['RET'] = cruce_p.apply(
                                     lambda r: 0.0 if r.get('IS_NIT') == True else (round((r['PAGO'] / 0.99) * 0.01) if r['PAGO'] > 0 else 0.0),
                                     axis=1
-                                ).sum())
+                                )
+
+                                costo_ltsa_per = float(cruce_p['PAGO'].sum())
+                                ret_ltsa_per = float(cruce_p['RET'].sum())
+
+                                # Filtro estricto: Solo Terceros Pagados (PAGO > 0)
+                                cruce_ter = cruce_p[cruce_p['PAGO'] > 0]
+                                cant_terceros_per = int(len(cruce_ter))
+                                fact_terceros_per = float(cruce_ter['COBRADO'].sum())
+                                costo_terceros_per = float(cruce_ter['PAGO'].sum())
+                                ret_terceros_per = float(cruce_ter['RET'].sum())
 
             # --- 2. POLLOS / PANADERÍA / LECHONAS del periodo ---
             if not df_rent_pollos.empty:
@@ -2288,8 +2305,8 @@ with tab_rentabilidad:
                     df_po = df_rent_pollos[df_rent_pollos[col_per_po].astype(str).str.strip().str.upper() == per_upper].copy()
                     if not df_po.empty:
                         df_po[col_tot_po] = df_po[col_tot_po].apply(limpiar_dinero)
-                        df_po['_co'] = df_po.apply(lambda r: 'PANADERIA ARTESANAL' if 'PANADERIA' in remover_tildes(r[col_op_po]) else remover_tildes(r[col_or_po]), axis=1)
-                        df_po['_cop'] = df_po.apply(lambda r: 'PANADERIA ARTESANAL' if 'PANADERIA' in remover_tildes(r[col_op_po]) else ('LECHONAS' if 'LECHONAS' in remover_tildes(r[col_op_po]) else 'INDUSTRIA POLLOS'), axis=1)
+                        df_po['_co'] = df_po.apply(lambda r: 'PANADERIA ARTESANAL' if 'PANADERIA' in remover_tildes(r[col_op_po]) or 'PANADERIA' in remover_tildes(r[col_or_po]) else remover_tildes(r[col_or_po]), axis=1)
+                        df_po['_cop'] = df_po.apply(lambda r: 'PANADERIA ARTESANAL' if 'PANADERIA' in (remover_tildes(r[col_op_po]) or remover_tildes(r[col_or_po])) else ('LECHONAS' if 'LECHONAS' in (remover_tildes(r[col_op_po]) or remover_tildes(r[col_or_po])) else 'INDUSTRIA POLLOS'), axis=1)
                         df_po['_lk'] = df_po.apply(lambda r: 'LECHONAS' if 'LECHONAS' in r['_cop'] else ('PANADERIA' if 'PANADERIA' in r['_cop'] else r['_co']), axis=1)
 
                         agg_k = df_po.groupby('_lk')[col_tot_po].sum().reset_index().rename(columns={col_tot_po: '_tk'})
@@ -2337,7 +2354,21 @@ with tab_rentabilidad:
                 "Margen": margen_per
             })
 
+            util_terceros_per = fact_terceros_per - costo_terceros_per - ret_terceros_per
+            margen_terceros_per = util_terceros_per / fact_terceros_per if fact_terceros_per > 0 else 0.0
+
+            filas_terceros.append({
+                "Periodo": per_upper,
+                "Terceros Pagados": cant_terceros_per,
+                "Cobrado por Terceros": fact_terceros_per,
+                "Pagado a Terceros": costo_terceros_per,
+                "Retención (1%)": ret_terceros_per,
+                "Utilidad Real Terceros": util_terceros_per,
+                "Margen Real": margen_terceros_per
+            })
+
         df_hist_general = pd.DataFrame(filas_consolidadas)
+        df_hist_terceros = pd.DataFrame(filas_terceros)
 
         tot_gen_fact = float(df_hist_general["Facturación Total"].sum())
         tot_gen_costo = float(df_hist_general["Costo Nómina"].sum())
@@ -2350,7 +2381,7 @@ with tab_rentabilidad:
         cg3.metric("Retención Asumida Total (1%)", f"${tot_gen_ret:,.0f}")
         cg4.metric("UTILIDAD NETA ACUMULADA", f"${tot_gen_util:,.0f}")
 
-        st.markdown("#### 📋 Comportamiento Mensual / Por Corte (Todos los Módulos)")
+        st.markdown("#### 📋 1. Comportamiento Global por Corte (Todos los Módulos)")
         st.dataframe(
             df_hist_general.style.format({
                 "LTSA": "${:,.0f}",
@@ -2366,7 +2397,7 @@ with tab_rentabilidad:
             use_container_width=True
         )
 
-        st.markdown("#### 📈 Evolución de Facturación, Costo y Utilidad por Corte")
+        st.markdown("#### 📈 Gráfica 1: Evolución Global de Facturación, Costo y Utilidad por Corte")
         df_evol_melt = df_hist_general.melt(
             id_vars="Periodo",
             value_vars=["Facturación Total", "Costo Nómina", "Utilidad Neta"],
@@ -2380,7 +2411,7 @@ with tab_rentabilidad:
             color="Métrica",
             barmode="group",
             text_auto="$.3s",
-            title="Comportamiento Financiero Consolidado — Todos los Cortes",
+            title="Comportamiento Financiero Consolidado — Todos los Cortes (Incluye Personal Directo)",
             color_discrete_map={
                 "Facturación Total": "#1E293B",
                 "Costo Nómina": "#94A3B8",
@@ -2390,5 +2421,66 @@ with tab_rentabilidad:
         fig_evol.update_layout(xaxis_title="", yaxis_title="Valor (COP)", legend_title="")
         fig_evol.update_traces(textposition="outside")
         st.plotly_chart(fig_evol, use_container_width=True)
+
+        # ======================================================================
+        # GRÁFICA Y TABLA 2: UTILIDAD REAL — SOLO TRABAJADORES TERCEROS PAGADOS
+        # ======================================================================
+        st.divider()
+        st.markdown("### 🎯 2. Utilidad Real por Corte — Solo Trabajadores Terceros Pagados")
+        st.caption("Incluye únicamente los trabajadores terceros con pago registrado (Pago > $0), comparando exactamente lo cobrado por ellos contra lo que se les pagó más la retención asumida del 1%.")
+
+        tot_ter_fact = float(df_hist_terceros["Cobrado por Terceros"].sum())
+        tot_ter_pago = float(df_hist_terceros["Pagado a Terceros"].sum())
+        tot_ter_ret = float(df_hist_terceros["Retención (1%)"].sum())
+        tot_ter_util = float(df_hist_terceros["Utilidad Real Terceros"].sum())
+        margen_ter_acum = (tot_ter_util / tot_ter_fact) if tot_ter_fact > 0 else 0.0
+
+        ct1, ct2, ct3, ct4 = st.columns(4)
+        ct1.metric("Cobrado por Terceros (Acum.)", f"${tot_ter_fact:,.0f}")
+        ct2.metric("Pagado a Terceros (Acum.)", f"${tot_ter_pago:,.0f}")
+        ct3.metric("Retención Terceros (1%)", f"${tot_ter_ret:,.0f}")
+        ct4.metric(f"UTILIDAD REAL TERCEROS ({margen_ter_acum:.1%})", f"${tot_ter_util:,.0f}")
+
+        styler_ter = df_hist_terceros.style.format({
+            "Terceros Pagados": "{:,.0f}",
+            "Cobrado por Terceros": "${:,.0f}",
+            "Pagado a Terceros": "${:,.0f}",
+            "Retención (1%)": "${:,.0f}",
+            "Utilidad Real Terceros": "${:,.0f}",
+            "Margen Real": "{:.1%}"
+        })
+        try:
+            if hasattr(styler_ter, 'map'):
+                styler_ter = styler_ter.map(lambda x: 'color: #E3000F' if x < 0 else 'color: #15803d', subset=['Utilidad Real Terceros'])
+            else:
+                styler_ter = styler_ter.applymap(lambda x: 'color: #E3000F' if x < 0 else 'color: #15803d', subset=['Utilidad Real Terceros'])
+            st.dataframe(styler_ter, hide_index=True, use_container_width=True)
+        except Exception:
+            st.dataframe(df_hist_terceros, hide_index=True, use_container_width=True)
+
+        st.markdown("#### 📈 Gráfica 2: Evolución de Utilidad Real (Solo Terceros Pagados)")
+        df_ter_melt = df_hist_terceros.melt(
+            id_vars="Periodo",
+            value_vars=["Cobrado por Terceros", "Pagado a Terceros", "Utilidad Real Terceros"],
+            var_name="Métrica",
+            value_name="Valor"
+        )
+        fig_ter = px.bar(
+            df_ter_melt,
+            x="Periodo",
+            y="Valor",
+            color="Métrica",
+            barmode="group",
+            text_auto="$.3s",
+            title="Rentabilidad Real sobre Pagos a Terceros — Todos los Cortes (Sin Personal Directo)",
+            color_discrete_map={
+                "Cobrado por Terceros": "#1E293B",
+                "Pagado a Terceros": "#E3000F",
+                "Utilidad Real Terceros": "#15803D"
+            }
+        )
+        fig_ter.update_layout(xaxis_title="", yaxis_title="Valor (COP)", legend_title="")
+        fig_ter.update_traces(textposition="outside")
+        st.plotly_chart(fig_ter, use_container_width=True)
     else:
         st.info("No hay periodos registrados en Google Sheets para construir el consolidado histórico.")
