@@ -283,6 +283,32 @@ def remover_tildes(texto):
     s = unicodedata.normalize('NFD', s).encode('ascii', 'ignore').decode("utf-8")
     return re.sub(r'\s+', ' ', s).strip()
 
+def normalizar_tipo_documento(valor):
+    t = remover_tildes(valor)
+    t_compacto = re.sub(r'[.\s]', '', t)
+    if 'NIT' in t_compacto:
+        return 'NIT'
+    if 'EXTRANJ' in t or t_compacto == 'CE' or re.search(r'\bCE\b', t):
+        return 'CE'
+    if 'TARJETA' in t or 'IDENTIDAD' in t or t_compacto == 'TI' or re.search(r'\bTI\b', t):
+        return 'TI'
+    if 'PASAPORTE' in t or t_compacto in ('PP', 'PA') or re.search(r'\bPP\b', t):
+        return 'PP'
+    return 'CC'
+
+def formatear_nombre_pab(nombre, max_len=30):
+    s = remover_tildes(nombre)
+    s = re.sub(r'[^A-Z0-9 ]', ' ', s)
+    s = re.sub(r'\s+', ' ', s).strip()
+    if len(s) <= max_len:
+        return s
+    palabras = s.split(' ')
+    while len(palabras) > 1 and len(' '.join(palabras)) > max_len:
+        palabras.pop()
+    while len(palabras) > 1 and palabras[-1] in ('Y', 'E', 'DE', 'DEL', 'LA', 'LAS', 'LOS'):
+        palabras.pop()
+    return ' '.join(palabras)[:max_len].strip()
+
 def obtener_horas(row):
     for col in ['HORAS', 'NÚMERO DE HORAS', 'NUMERO DE HORAS', 'CANTIDAD DE HORAS', 'CANTIDAD HORAS', 'TOTAL HORAS', 'CANTIDAD']:
         if col in row.index:
@@ -326,12 +352,8 @@ def generar_excel_pab(df_banco, corte_seleccionado):
         ws.column_dimensions[col].width = width
 
     def map_tipo_doc(t):
-        t = str(t).upper()
-        if 'NIT' in t: return 3
-        elif 'CE' in t or 'EXTRANJER' in t: return 2
-        elif 'TI' in t or 'IDENTIDAD' in t: return 4
-        elif 'PP' in t or 'PASAPORTE' in t: return 5
-        else: return 1
+        tipo = normalizar_tipo_documento(t)
+        return {'CC': 1, 'CE': 2, 'NIT': 3, 'TI': 4, 'PP': 5}.get(tipo, 1)
         
     fecha_app = datetime.now(timezone(timedelta(hours=-5))).strftime("%Y%m%d")
     
@@ -369,20 +391,23 @@ def generar_excel_pab(df_banco, corte_seleccionado):
         try: nit_val = int(nit_val)
         except: pass
         ws.cell(row=fila_actual, column=2).value = nit_val
-        ws.cell(row=fila_actual, column=3).value = str(row['NOMBRE_BENEFICIARIO']).strip()
+        ws.cell(row=fila_actual, column=3).value = formatear_nombre_pab(row['NOMBRE_BENEFICIARIO'], 30)
         ws.cell(row=fila_actual, column=4).value = 37
         ws.cell(row=fila_actual, column=4).alignment = align_center
         
-        cod_banco = row['CODIGO_BANCO']
-        try: cod_banco = int(cod_banco)
+        cod_banco_str = str(row['CODIGO_BANCO']).strip()
+        cod_banco = cod_banco_str
+        try: cod_banco = int(cod_banco_str)
         except: pass
         ws.cell(row=fila_actual, column=5).value = cod_banco
         ws.cell(row=fila_actual, column=5).alignment = align_center
         
-        cuenta_val = str(row['NUMERO_CUENTA']).replace("'", "").replace("-", "").replace(" ", "").strip()
-        try: cuenta_val = int(cuenta_val)
-        except: pass
-        ws.cell(row=fila_actual, column=6).value = cuenta_val
+        cuenta_str = re.sub(r'\D', '', re.sub(r'\.0$', '', str(row['NUMERO_CUENTA']).replace("'", "").strip()))
+        if str(cod_banco) == '1007' and 0 < len(cuenta_str) < 11:
+            cuenta_str = cuenta_str.zfill(11)
+        cell_cuenta = ws.cell(row=fila_actual, column=6)
+        cell_cuenta.value = cuenta_str
+        cell_cuenta.number_format = '@'
         ws.cell(row=fila_actual, column=11).value = float(row['VALOR_NETO_A_PAGAR'])
         ws.cell(row=fila_actual, column=11).number_format = '0'
         ws.cell(row=fila_actual, column=12).value = int(fecha_app)
@@ -853,14 +878,13 @@ def calcular_valores_agrupados(grupo_df, df_fuera_completa, corte_seleccionado, 
     
     tipo_doc_pab = 'CC'
     for _, r_doc in grupo_df.iterrows():
-        t_doc = str(r_doc.get('TIPO DE DOCUMENTO', r_doc.get('TIPO DOCUMENTO', ''))).upper().strip()
-        if 'NIT' in t_doc:
+        t_raw = r_doc.get('TIPO DE DOCUMENTO', r_doc.get('TIPO DOCUMENTO', ''))
+        t_norm = normalizar_tipo_documento(t_raw)
+        if t_norm == 'NIT':
             tipo_doc_pab = 'NIT'
             break
-        elif 'CE' in t_doc or 'EXTRANJ' in t_doc:
-            tipo_doc_pab = 'CE'
-        elif 'PASAPORTE' in t_doc or 'PP' in t_doc:
-            tipo_doc_pab = 'PP'
+        elif t_norm != 'CC':
+            tipo_doc_pab = t_norm
             
     ced_val = re.sub(r'\D', '', re.sub(r'\.0$', '', str(row_titular.get(col_ced_prestador, '')).strip()))
     if len(ced_val) == 9 and ced_val.startswith(('8', '9')):
